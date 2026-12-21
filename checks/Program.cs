@@ -51,16 +51,18 @@ var ground = new OpenGroundWalkability((x,z) => 300);
 var constants = GameConstants.Default;
 var items = new ItemFactory(db, constants);
 var production = new ProductionSystem(db, constants, BodyOptions.Default, items, null);
+FarmingMod.Install(new HarmonyLib.Harmony("farmer.checks"));
+var construction = new ConstructionSystem(db, constants, BodyOptions.Default, items, [], "team");
 var jobs = new FarmingJobs(production);
 var extensions = new SimulationExtensions();
 extensions.JobTypes.Add(FarmingMod.Farmer, "test");
-extensions.JobOffers.Add(new(FarmingMod.Farmer, ["field"], "Asignar agricultor", ModJobTakers.People));
+extensions.JobOffers.Add(new(FarmingMod.Farmer, ["field"], "Assign farmer", ModJobTakers.People));
 using var world = new World(new WorldSettings { Seed = 17, Threads = 1, PublishSnapshots = false }, ground,
-    [new PlayerSystem { Extensions = extensions }, new MovementSystem(new PathService(ground, true)), production, jobs]);
+    [new PlayerSystem { Extensions = extensions }, new MovementSystem(new PathService(ground, true)), construction, production, jobs]);
 world.Player.Faction = 2;
 var origin = new Vector3(1000, 300, 2000);
 var town = world.Buildings.AddTown(origin, 2);
-var other = world.Buildings.AddTown(origin + Vector3.UnitX * 800, 2);
+var other = world.Buildings.AddTown(origin + Vector3.UnitX * 5000, 2);
 Machine Plant(string id, int x, int owner = 2, int? baseId = null)
 {
     var site = new BuildSite { Id = id, Record = "field", Owner = owner, Town = baseId ?? town.Number,
@@ -72,7 +74,7 @@ Machine Plant(string id, int x, int owner = 2, int? baseId = null)
 }
 var first = Plant("near", 0);
 Plant("foreign", 1, 3).Farm.Growth = 1;
-Plant("remote", 2, 2, other.Number).Farm.Growth = 1;
+Plant("remote", 5000, 2, other.Number).Farm.Growth = 1;
 var squad = new Squad { Id = world.Squads.NextId(), TemplateId = "team", Faction = 2 };
 world.Squads.Add(squad);
 var arm = new BodyPartTemplate { Name = "Left Arm", StringId = "arm", Type = BodyPartType.Arm, CollapsePart = 4 };
@@ -126,10 +128,44 @@ Check(jobs.Pick(world, 0, 0) == null, "yield when done");
 world.Commands.Enqueue(new AddJob([squad.Leader], Meitou.Data.Gameplay.Ai.TaskType.OperateMachinery, "remote") { Tick = world.Tick });
 world.RunTicks(45);
 Check(farmer.OperateSite == "remote", "fall through to a lower-priority manual job");
-var ai = new FcsRecord();
-PermaJobSave.Write(ai, farmer, world.Buildings, new Dictionary<string, FcsRecord>(), modJobs: extensions.JobTypes);
-var loaded = new CharacterCold();
-PermaJobSave.Read(ai, null, loaded, world.Buildings, new SaveGame(new SaveFile { Records = { new FcsRecord { RecordType = FcsRecordType.Camera } } }).BuildHandles(),
-    new Dictionary<FcsRecord, string>(), new HashSet<string>(), extensions.JobTypes);
+CharacterCold RoundTrip()
+{
+    var ai = new FcsRecord();
+    PermaJobSave.Write(ai, farmer, world.Buildings, new Dictionary<string, FcsRecord>(), modJobs: extensions.JobTypes);
+    var loaded = new CharacterCold();
+    PermaJobSave.Read(ai, null, loaded, world.Buildings, new SaveGame(new SaveFile { Records = { new FcsRecord { RecordType = FcsRecordType.Camera } } }).BuildHandles(),
+        new Dictionary<FcsRecord, string>(), new HashSet<string>(), extensions.JobTypes);
+    return loaded;
+}
+var loaded = RoundTrip();
 Check(loaded.Jobs.Count == 2 && loaded.Jobs[0].Type == FarmingMod.Farmer && loaded.Jobs[0].Site == first.Site
     && loaded.Jobs[1].Site == "remote", "save and reload the job, anchor and queue order");
+
+void Dismantle(string id)
+{
+    world.Commands.Enqueue(new ConfirmDismantle(id) { Tick = world.Tick });
+    world.RunTick();
+    Check(world.Buildings.Find(id) == null, "dismantle " + id);
+}
+Dismantle(first.Site);
+Check(farmer.Jobs[0].Site == left.Site && farmer.Jobs[1].Site == "remote",
+    "move to nearest friendly farm in the same town without changing priorities");
+Dismantle(left.Site);
+Check(farmer.Jobs[0].Site == dry.Site, "repeat automatic reassignment");
+next.Farm.Growth = 1;
+world.RunTicks(45);
+Check(farmer.OperateSite == next.Site, "continue farming after dismantling");
+Check(world.Buildings.Towns.Count == 2, "keep the test outposts separate");
+world.Buildings.Add(new BuildSite { Id = "shed", Record = "shed", Owner = 2, Town = town.Number,
+    Position = origin, Complete = true, Materials = [] });
+Dismantle(dry.Site);
+Check(farmer.Jobs[0].Site == next.Site, "prefer another farm over a closer shed");
+Dismantle(next.Site);
+Dismantle(right.Site);
+Check(farmer.Jobs[0].Site == "shed" && jobs.Pick(world, 0, 0) == null, "wait in the original base with no farms");
+var waiting = RoundTrip();
+Check(waiting.Jobs[0].Site == "shed" && waiting.Jobs[1].Site == "remote", "persist the outpost while farms are absent");
+var rebuilt = Plant("rebuilt", 30);
+rebuilt.Farm.Growth = 1;
+world.RunTicks(60);
+Check(farmer.OperateSite == rebuilt.Site, "resume when a new farm is built");

@@ -1,21 +1,25 @@
-# Dynamic Farming — Meitou
+# Dynamic Farming for Meitou
 
-Un trabajo permanente para todas las granjas de una base. Probado con MeitouClient 0.43.2 y 0.43.0. Requiere Meitou.
+Assign a single **Farmer** job to tend all farms in an outpost, including new plots. Tested with MeitouClient 0.43.2 and 0.43.0.
 
-## Uso
+## Getting started
 
-1. Activa DynamicFarming-Meitou en el lanzador de Meitou y carga la partida.
-2. Selecciona uno o más personajes y abre el menú con clic derecho sobre una granja propia terminada.
-3. Elige **Asignar agricultor** y ordena **Agricultor** en la lista de trabajos. No hace falta mantener Mayús.
+1. Enable DynamicFarming-Meitou in the Meitou launcher and load your save.
+2. Select one or more characters and right-click a completed farm you own.
+3. Choose **Assign farmer**. Place **Farmer** where you want it in the job queue. Shift is optional.
 
-La parcela elegida identifica la base. Repetir la orden cambia esa referencia sin duplicar el trabajo. Si desmontas la parcela de referencia, vuelve a asignarlo desde otra. Se respetan la facción, el alcance de trabajo de Meitou y los puestos disponibles. Las granjas de varios puestos pueden recibir varios trabajadores.
+The farm you click identifies the outpost. Assigning the job again changes the outpost without adding another entry. If you dismantle the selected farm, each assigned farmer automatically switches to a nearby farm in the same outpost and keeps their queue position.
 
-El agricultor termina la tarea actual antes de cambiar. Al elegir, prioriza las cosechas maduras en riesgo, luego el riego y finalmente la limpieza de cultivos muertos. A igualdad de prioridad elige la parcela más cercana en línea recta. Si no hay trabajo disponible, pasa al siguiente de la lista. El suministro y almacenamiento dependen de las reglas normales de Meitou, incluido el transporte automático.
+If no farms remain, another nearby building you own keeps the link to the outpost. Farmers can work lower-priority jobs while you rebuild. If you remove the entire outpost or no suitable building remains within job range, use **Assign farmer** again. The same applies to jobs that had already lost their reference before version 0.2.0.
 
-## Compilar y probar
+## How farmers choose work
 
-Con Bash, Python 3 y el SDK de .NET 11, ejecuta `./build.sh`. Usa las DLL oficiales de Meitou 0.43.2 en `~/.local/share/Meitou/versions/0.43.2` o exporta `MeitouDirectory` con la ruta del cliente extraído. La simulación de prueba incluye dos asentamientos, dos trabajadores, cosecha, riego, prioridades y persistencia de trabajos.
+Farmers finish their current trip before switching. They prioritize ripe crops at risk, then watering, then clearing dead crops. Straight-line distance breaks ties. The game handles water supplies, storage, automatic hauling and operator limits. Larger plots can take several workers.
 
-El ZIP queda en `artifacts/DynamicFarming-Meitou.zip`. Ejecuta `./deploy.sh` para instalar los tres archivos verificados en la carpeta de mods de Kenshi en Steam. Se puede pasar otra carpeta de mods como primer argumento. El script conserva la selección de mods del usuario.
+## Build and test
 
-El tipo de trabajo 27431 usa las API de trabajos de Meitou. La comprobación de disponibilidad llama al método interno `ProductionSystem.OperateBlocked` mediante `UnsafeAccessor`. Repetir las pruebas al actualizar Meitou por si cambia la firma.
+Use Bash, Python 3 and the .NET 11 SDK. Run `./build.sh` with the official Meitou 0.43.2 assemblies in `~/.local/share/Meitou/versions/0.43.2`, or export `MeitouDirectory` pointing to an extracted client. The checks simulate two outposts, harvesting, watering, multiple workers, queue priorities, save data, dismantling and rebuilding.
+
+The distributable is `artifacts/DynamicFarming-Meitou.zip`. Run `./deploy.sh` to install the verified files in the Steam Kenshi mods folder. Pass a different mods directory as the first argument if needed. Deployment preserves the active mod list.
+
+Job type 27431 uses Meitou’s job API. The mod calls `ProductionSystem.OperateBlocked` through `UnsafeAccessor` and patches `ConstructionSystem.Remove` through Meitou’s shared Harmony instance. Check both signatures when updating the client.

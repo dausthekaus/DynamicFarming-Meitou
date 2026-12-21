@@ -1,3 +1,4 @@
+using HarmonyLib;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using Meitou.Data.Fcs;
@@ -18,14 +19,19 @@ public sealed class FarmingMod : IMod
 {
     internal const TaskType Farmer = (TaskType)27431;
 
+    internal static void Install(Harmony harmony) =>
+        harmony.Patch(AccessTools.Method(typeof(ConstructionSystem), "Remove", [typeof(World), typeof(BuildSite)]),
+            prefix: new HarmonyMethod(typeof(FarmingJobs), nameof(FarmingJobs.BeforeRemoval)));
+
     public void Initialize(ModContext context)
     {
         var farms = context.Data.OfType(FcsRecordType.Building)
             .Where(b => b.GetReferences("farm data").Count > 0 && MachineData.From(context.Data, b)?.Farm != null)
             .Select(b => b.StringId).ToArray();
-        context.AddJobType(Farmer, "Agricultor", _ => "Granjas de la base");
+        Install(context.Harmony);
+        context.AddJobType(Farmer, "Farmer", _ => "Outpost farms");
         if (farms.Length > 0)
-            context.AddJobOffer(new(Farmer, farms, "Asignar agricultor", ModJobTakers.People));
+            context.AddJobOffer(new(Farmer, farms, "Assign farmer", ModJobTakers.People));
         context.AddSystem("farmer", ctx => new FarmingJobs(ctx.Find<ProductionSystem>()),
             SystemAnchor.AfterPart(StandardParts.Production));
         context.Log($"Dynamic Farming: {farms.Length} farm types.");
@@ -35,6 +41,47 @@ public sealed class FarmingMod : IMod
 internal sealed class FarmingJobs(ProductionSystem? production) : ITickSystem, IChooserOwner, IJobSource
 {
     public void Register(ChooserRegistry chooser) => chooser.Jobs(FarmingMod.Farmer, this);
+
+    // Construction can remove the town itself after removing its last building.
+    // Resolve membership while the original site and town are still registered.
+    internal static void BeforeRemoval(World world, BuildSite site)
+    {
+        string? replacement = null;
+        var characters = world.Characters;
+        for (int slot = 0; slot < characters.HighWater; slot++)
+        {
+            if (characters.Cold(slot) is not { IsPlayer: true } worker || worker.Faction != site.Owner) continue;
+            for (int k = 0; k < worker.Jobs.Count; k++)
+            {
+                var job = worker.Jobs[k];
+                if (job.Type != FarmingMod.Farmer || job.Site != site.Id) continue;
+                replacement ??= Replacement(world, site);
+                if (replacement == null) return;
+                worker.Jobs[k] = job with { Site = replacement };
+                DecisionSystem.Request(worker);
+            }
+        }
+    }
+
+    static string? Replacement(World world, BuildSite old)
+    {
+        var town = TownLookup.KeyOf(world, old);
+        string? best = null;
+        // Any surviving building can keep the town association across saves
+        // while the player rebuilds the last farm.
+        (int, float) rank = (int.MaxValue, 0);
+        foreach (var candidate in world.Buildings.All)
+        {
+            if (candidate.Id == old.Id || candidate.Owner != old.Owner || candidate.Dismantling
+                || candidate.WallParent != null || TownLookup.KeyOf(world, candidate) != town) continue;
+            float distance = Vector3.DistanceSquared(old.Position, candidate.Position);
+            if (distance >= ProductionSystem.JobRangeSq) continue;
+            bool farm = world.Machines.Find(candidate.Id)?.Farm != null;
+            var score = (candidate.Complete ? farm ? 0 : 1 : 2, distance);
+            if (score.CompareTo(rank) < 0) (rank, best) = (score, candidate.Id);
+        }
+        return best;
+    }
 
     // Use the same staffing, supply, power and storage rules as a manual farm job.
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "OperateBlocked")]

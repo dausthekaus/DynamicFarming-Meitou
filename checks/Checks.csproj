@@ -7,7 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../DynamicFarming-Meitou.csproj" />
-    <Reference Include="MeitouClient;Meitou.Core;Meitou.Simulation;Meitou.Data">
+    <Reference Include="0Harmony;MeitouClient;Meitou.Core;Meitou.Simulation;Meitou.Data">
       <HintPath>$(MeitouDirectory)/%(Identity).dll</HintPath>
     </Reference>
   </ItemGroup>
