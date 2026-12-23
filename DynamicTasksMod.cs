@@ -13,10 +13,11 @@ using Meitou.Simulation.Movement;
 using Meitou.Simulation.Player;
 using Meitou.Simulation.Production;
 
-namespace DynamicFarming;
+namespace DynamicTasks;
 
-public sealed class FarmingMod : IMod
+public sealed class DynamicTasksMod : IMod
 {
+    internal const TaskType Hauler = (TaskType)27432;
     internal const TaskType Farmer = (TaskType)27431;
 
     internal static void Install(Harmony harmony) =>
@@ -28,25 +29,35 @@ public sealed class FarmingMod : IMod
         var farms = context.Data.OfType(FcsRecordType.Building)
             .Where(b => b.GetReferences("farm data").Count > 0 && MachineData.From(context.Data, b)?.Farm != null)
             .Select(b => b.StringId).ToArray();
+        var stations = context.Data.OfType(FcsRecordType.Building)
+            .Where(b => MachineData.From(context.Data, b) is { } data && HaulingJobs.Station(data))
+            .Select(b => b.StringId).ToArray();
         Install(context.Harmony);
+        context.AddJobType(Hauler, "Hauler", _ => "Automatic machines");
+        if (stations.Length > 0)
+            context.AddJobOffer(new(Hauler, stations, "Assign hauler", ModJobTakers.People));
         context.AddJobType(Farmer, "Farmer", _ => "Outpost farms");
         if (farms.Length > 0)
             context.AddJobOffer(new(Farmer, farms, "Assign farmer", ModJobTakers.People));
         context.AddSystem("farmer", ctx => new FarmingJobs(ctx.Find<ProductionSystem>()),
             SystemAnchor.AfterPart(StandardParts.Production));
-        context.Log($"Dynamic Farming: {farms.Length} farm types.");
+        context.Log($"Dynamic Tasks: {farms.Length} farm types, {stations.Length} hauling station types.");
     }
 }
 
 internal sealed class FarmingJobs(ProductionSystem? production) : ITickSystem, IChooserOwner, IJobSource
 {
-    public void Register(ChooserRegistry chooser) => chooser.Jobs(FarmingMod.Farmer, this);
+    public void Register(ChooserRegistry chooser)
+    {
+        chooser.Jobs(DynamicTasksMod.Farmer, this);
+        chooser.Jobs(DynamicTasksMod.Hauler, new HaulingJobs(production));
+    }
 
     // Construction can remove the town itself after removing its last building.
     // Resolve membership while the original site and town are still registered.
     internal static void BeforeRemoval(World world, BuildSite site)
     {
-        string? replacement = null;
+        string? farm = null, haul = null;
         var characters = world.Characters;
         for (int slot = 0; slot < characters.HighWater; slot++)
         {
@@ -54,16 +65,21 @@ internal sealed class FarmingJobs(ProductionSystem? production) : ITickSystem, I
             for (int k = 0; k < worker.Jobs.Count; k++)
             {
                 var job = worker.Jobs[k];
-                if (job.Type != FarmingMod.Farmer || job.Site != site.Id) continue;
-                replacement ??= Replacement(world, site);
-                if (replacement == null) return;
+                if (job.Site != site.Id) continue;
+                var replacement = job.Type switch
+                {
+                    DynamicTasksMod.Farmer => farm ??= Replacement(world, site, false),
+                    DynamicTasksMod.Hauler => haul ??= Replacement(world, site, true),
+                    _ => null
+                };
+                if (replacement == null) continue;
                 worker.Jobs[k] = job with { Site = replacement };
                 DecisionSystem.Request(worker);
             }
         }
     }
 
-    static string? Replacement(World world, BuildSite old)
+    static string? Replacement(World world, BuildSite old, bool hauling)
     {
         var town = TownLookup.KeyOf(world, old);
         string? best = null;
@@ -76,8 +92,9 @@ internal sealed class FarmingJobs(ProductionSystem? production) : ITickSystem, I
                 || candidate.WallParent != null || TownLookup.KeyOf(world, candidate) != town) continue;
             float distance = Vector3.DistanceSquared(old.Position, candidate.Position);
             if (distance >= ProductionSystem.JobRangeSq) continue;
-            bool farm = world.Machines.Find(candidate.Id)?.Farm != null;
-            var score = (candidate.Complete ? farm ? 0 : 1 : 2, distance);
+            var machine = world.Machines.Find(candidate.Id);
+            bool relevant = hauling ? machine != null && HaulingJobs.Station(machine.Data) : machine?.Farm != null;
+            var score = (candidate.Complete ? relevant ? 0 : 1 : 2, distance);
             if (score.CompareTo(rank) < 0) (rank, best) = (score, candidate.Id);
         }
         return best;
@@ -115,10 +132,10 @@ internal sealed class FarmingJobs(ProductionSystem? production) : ITickSystem, I
     internal string? Pick(World world, int slot, int k)
     {
         if (production == null || world.Characters.Cold(slot) is not { IsPlayer: true } worker
-            || (uint)k >= worker.Jobs.Count || worker.Jobs[k] is not { Type: FarmingMod.Farmer, Site: { } home }
+            || (uint)k >= worker.Jobs.Count || worker.Jobs[k] is not { Type: DynamicTasksMod.Farmer, Site: { } home }
             || world.Buildings.Find(home) is not { } anchor || anchor.Owner != worker.Faction
             || worker.Medical is { Incapacitated: true } || !worker.CarriedBy.IsNone || !worker.Carrying.IsNone
-            || CharacterFacts.GettingUp(worker, world.Tick) || !PermaJobs.SwitchLets(world, worker, FarmingMod.Farmer)
+            || CharacterFacts.GettingUp(worker, world.Tick) || !PermaJobs.SwitchLets(world, worker, DynamicTasksMod.Farmer)
             || !TaskStart.Eligible(world, worker, TaskType.OperateMachinery)) return null;
 
         var at = world.Characters.Next[slot].Position;

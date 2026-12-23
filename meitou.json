@@ -1,8 +1,8 @@
 {
   "id": "dynamic-farming-meitou",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "apiVersion": 2,
-  "gameVersion": ">=0.43.0",
-  "assemblies": ["DynamicFarming-Meitou.dll"],
-  "entry": "DynamicFarming.FarmingMod"
+  "gameVersion": ">=0.46.2",
+  "assemblies": ["DynamicTasks-Meitou.dll"],
+  "entry": "DynamicTasks.DynamicTasksMod"
 }

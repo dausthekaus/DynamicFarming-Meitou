@@ -1,6 +1,6 @@
 using Meitou.Simulation.Saving;
 using Meitou.Data.Save;
-using DynamicFarming;
+using DynamicTasks;
 using Meitou.Data;
 using Meitou.Data.Fcs;
 using Meitou.Data.Gameplay;
@@ -45,18 +45,40 @@ fn.References["produces"] = [new("grain", 20, 0, 0)];
 var plot = Record("field", FcsRecordType.Building);
 plot.References["functionality"] = [new("grow", 0, 0, 0)];
 plot.References["farm data"] = [new("crop", 0, 0, 0)];
+var wellFn = Record("pump", FcsRecordType.BuildingFunctionality);
+wellFn.Ints["function"] = MachineData.MineFunction;
+wellFn.Ints["max operators"] = 0;
+wellFn.Floats["production mult"] = 0.00001f;
+wellFn.References["produces"] = [new("water", 5, 0, 0)];
+var well = Record("well", FcsRecordType.Building);
+well.References["functionality"] = [new("pump", 0, 0, 0)];
+var manual = Record("manual", FcsRecordType.Building);
+manual.Ints["max operators"] = 1;
+manual.References["functionality"] = [new("pump", 0, 0, 0)];
+Record("store", FcsRecordType.BuildingFunctionality).Ints["function"] = MachineData.ResourceStorageFunction;
+foreach (var (id, limit) in new[] { ("tank", "water"), ("silo", "grain") })
+{
+    var box = Record(id, FcsRecordType.Building);
+    box.References["functionality"] = [new("store", 0, 0, 0)];
+    box.Bools["has inventory"] = true;
+    box.Ints["storage size width"] = box.Ints["storage size height"] = 4;
+    box.Floats["stackable bonus mult"] = 10;
+    box.References["limit inventory"] = [new(limit, 0, 0, 0)];
+}
 var db = new GameDatabase();
 db.Apply(data, "test.mod");
 var ground = new OpenGroundWalkability((x,z) => 300);
 var constants = GameConstants.Default;
 var items = new ItemFactory(db, constants);
 var production = new ProductionSystem(db, constants, BodyOptions.Default, items, null);
-FarmingMod.Install(new HarmonyLib.Harmony("farmer.checks"));
+DynamicTasksMod.Install(new HarmonyLib.Harmony("farmer.checks"));
 var construction = new ConstructionSystem(db, constants, BodyOptions.Default, items, [], "team");
 var jobs = new FarmingJobs(production);
 var extensions = new SimulationExtensions();
-extensions.JobTypes.Add(FarmingMod.Farmer, "test");
-extensions.JobOffers.Add(new(FarmingMod.Farmer, ["field"], "Assign farmer", ModJobTakers.People));
+extensions.JobTypes.Add(DynamicTasksMod.Farmer, "test");
+extensions.JobOffers.Add(new(DynamicTasksMod.Farmer, ["field"], "Assign farmer", ModJobTakers.People));
+extensions.JobTypes.Add(DynamicTasksMod.Hauler, "Hauler");
+extensions.JobOffers.Add(new(DynamicTasksMod.Hauler, ["well", "tank"], "Assign hauler", ModJobTakers.People));
 using var world = new World(new WorldSettings { Seed = 17, Threads = 1, PublishSnapshots = false }, ground,
     [new PlayerSystem { Extensions = extensions }, new MovementSystem(new PathService(ground, true)), construction, production, jobs]);
 world.Player.Faction = 2;
@@ -87,7 +109,7 @@ CharacterCold Hire()
     var id = world.Characters.Spawn(new CharacterHot { Position = origin, WalkSpeed = 15, MaxSpeed = 40 }, worker, 0);
     squad.Members.Add(id);
     if (squad.Leader.IsNone) squad.Leader = id;
-    world.Commands.Enqueue(new AddJob([id], FarmingMod.Farmer, first.Site) { Tick = world.Tick });
+    world.Commands.Enqueue(new AddJob([id], DynamicTasksMod.Farmer, first.Site) { Tick = world.Tick });
     return worker;
 }
 var farmer = Hire();
@@ -138,7 +160,7 @@ CharacterCold RoundTrip()
     return loaded;
 }
 var loaded = RoundTrip();
-Check(loaded.Jobs.Count == 2 && loaded.Jobs[0].Type == FarmingMod.Farmer && loaded.Jobs[0].Site == first.Site
+Check(loaded.Jobs.Count == 2 && loaded.Jobs[0].Type == DynamicTasksMod.Farmer && loaded.Jobs[0].Site == first.Site
     && loaded.Jobs[1].Site == "remote", "save and reload the job, anchor and queue order");
 
 void Dismantle(string id)
@@ -169,3 +191,59 @@ var rebuilt = Plant("rebuilt", 30);
 rebuilt.Farm.Growth = 1;
 world.RunTicks(60);
 Check(farmer.OperateSite == rebuilt.Site, "resume when a new farm is built");
+
+Machine Place(string record, int x, int owner = 2, int? baseId = null)
+{
+    var site = new BuildSite { Id = record + x, Record = record, Owner = owner, Town = baseId ?? town.Number,
+        Position = origin + Vector3.UnitX * x, Complete = true, Materials = [] };
+    world.Buildings.Add(site);
+    return production.Ensure(world, site)!;
+}
+var hauler = new HaulingJobs(production);
+var pump = Place("well", 120);
+var silo = Place("silo", 90);
+Place("manual", 10).Output.Count = 5;
+Place("well", 5, 3).Output.Count = 5;
+Place("well", 7, 2, other.Number).Output.Count = 5;
+var partial = Place("well", 180);
+partial.Output.Count = 4;
+world.Commands.Enqueue(new AddJob([squad.Members[1]], DynamicTasksMod.Hauler, pump.Site) { Tick = world.Tick });
+world.RunTick();
+Check(second.Jobs.Count == 1 && second.Jobs[0].Type == DynamicTasksMod.Hauler, "assign hauler from a machine");
+pump.Output.Count = 5;
+Check(hauler.Pick(world, 1, 0) == null, "reject incompatible storage");
+Place("tank", 100, 3);
+Place("tank", 110, 2, other.Number);
+Check(hauler.Pick(world, 1, 0) == null, "reject foreign and other-town storage");
+var tank = Place("tank", 200);
+Check(hauler.Pick(world, 1, 0) == new HaulingJobs.Trip(pump.Site, tank.Site), "only full automatic outputs, even with closer partial output");
+world.RunTicks(30);
+Check(second.HaulSite == pump.Site && second.HaulTo == tank.Site, "start real pickup trip");
+world.RunTicks(450);
+int Water(Machine m) => m.Storage.All().Where(i => i.Record == "water").Sum(i => i.Quantity);
+Check(Water(tank) == 5 && pump.Output.Count == 0 && partial.Output.Count == 4, "deliver full output and leave partial batches untouched");
+Check(hauler.Pick(world, 1, 0) == null, "ignore partial and manual machines");
+for (int i = 0; i < 500 && tank.Storage.Add(items.Create("water", 1)!); i++) { }
+pump.Output.Count = 5;
+Check(hauler.Pick(world, 1, 0) == null, "skip full storage");
+var spare = Place("tank", 300);
+Check(hauler.Pick(world, 1, 0)?.Destination == spare.Site, "find another compatible tank");
+var third = Hire();
+world.RunTick();
+world.Commands.Enqueue(new RemoveJob(squad.Members[2], 0) { Tick = world.Tick });
+world.Commands.Enqueue(new AddJob([squad.Members[2]], DynamicTasksMod.Hauler, spare.Site) { Tick = world.Tick });
+partial.Output.Count = 5;
+world.RunTicks(35);
+Check(third.Jobs.Count == 1 && third.Jobs[0].Site == spare.Site, "assign hauler from storage");
+Check(second.HaulSite == spare.Site && partial.Output.Count == 0 && third.HaulSite == pump.Site, "claim separate sources");
+world.RunTicks(700);
+Check(Water(spare) == 10 && partial.Output.Count == 0 && pump.Output.Count == 0, "two haulers deliver without duplication");
+Dismantle(pump.Site);
+Check(second.Jobs[0].Site == silo.Site, "replace dismantled hauler anchor in same base");
+var lastTank = Place("tank", 670);
+var fresh = Place("well", 650);
+fresh.Output.Count = 5;
+world.RunTicks(30);
+Check(new[]{second, third}.Count(c => c.HaulSite == fresh.Site) == 1, "only one hauler claims a full output");
+world.RunTicks(850);
+Check(Water(lastTank) == 5 && fresh.Output.Count == 0, "collect from new machine after dismantling");

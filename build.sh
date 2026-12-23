@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
-name=DynamicFarming-Meitou
+name=DynamicTasks-Meitou
 dotnet build checks/Checks.csproj -c Release
 dotnet checks/bin/Release/net11.0/Checks.dll
 mkdir -p "artifacts/$name"
