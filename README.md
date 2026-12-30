@@ -16,11 +16,13 @@ The job prefers short trips by straight-line distance. If no valid trip is avail
 
 ## Supplier
 
-Right-click a completed single-input producer or workbench you own and choose **Assign supplier**. One assignment covers eligible stations in that outpost. A supplier can bring raw iron to an Iron Refinery or Plate Beating Station, iron plates to a Steel Refinery, and animal skins to a Leather Tanning Bench. Manual stations still need an operator to produce goods.
+Right-click a completed producer or workbench with ingredient slots you own and choose **Assign supplier**. One assignment covers eligible stations in that outpost. A supplier can bring raw iron to an Iron Refinery or Plate Beating Station, iron plates to a Steel Refinery, and animal skins to a Leather Tanning Bench. Manual stations still need an operator to produce goods.
 
-Suppliers use materials they already carry first. Otherwise they fetch from local resource stores or producer outputs. They can collect partial batches to meet demand independently of the Hauler thresholds. They take up to the space available in the target input and prefer empty stations over top-ups. Multiple suppliers can cover different stations.
+Version 0.5.0 expands existing Supplier jobs to multi-input machines. A supplier fetches one material per trip, up to the available space in its slot. For example, a Bread Oven can receive water while strawflour is unavailable. When flour arrives, the supplier can return for it without a new assignment.
 
-Farms and machines with multiple input slots are excluded. Crafting benches need an active recipe. A full output blocks new fetches. If the assigned station is dismantled, the job keeps its place using another eligible station or a nearby building in the same outpost.
+Empty inputs take priority over top-ups. Within each group, suppliers favor materials already in their inventory, then the lowest percentage in stock, then shorter trips. They skip unavailable ingredients and fetch partial batches from local stores or producer outputs independently of Hauler thresholds. One supplier handles a station at a time. Other suppliers can cover different stations.
+
+Farms remain the Farmer’s responsibility. Crafting benches need an active recipe. A full output blocks new fetches. If the assigned station is dismantled, the job keeps its place using another eligible station or a nearby building in the same outpost.
 
 ## Farmer
 
@@ -37,8 +39,8 @@ Farmers finish their current trip before switching. They prioritize ripe crops a
 
 ## Build and test
 
-Use Bash, Python 3 and the .NET 11 SDK. Run `./build.sh` with the official Meitou 0.59.2 assemblies in `~/.local/share/Meitou/versions/0.59.2`, or export `MeitouDirectory` pointing to an extracted client. The checks simulate two outposts, harvesting, watering, crop collection thresholds, automatic and manual supply, multiple workers, queue priorities, save data, dismantling and rebuilding.
+Use Bash, Python 3 and the .NET 11 SDK. Run `./build.sh` with the official Meitou 0.59.2 assemblies in `~/.local/share/Meitou/versions/0.59.2`, or export `MeitouDirectory` pointing to an extracted client. The checks simulate two outposts, harvesting, watering, crop collection thresholds, single- and multi-input supply, multiple workers, queue priorities, save data, dismantling and rebuilding.
 
 The distributable is `artifacts/DynamicTasks-Meitou.zip`. Run `./deploy.sh` to install the verified files in the Steam Kenshi mods folder. Pass a different mods directory as the first argument if needed. Deployment preserves the active mod list.
 
-The mod keeps the original Farmer (27431) and Hauler (27432) job numbers and adds Supplier (27433). It uses Meitou’s job API and shared Harmony instance. When updating Meitou, check the internal method signatures used in DynamicTasksMod.cs, HaulingJobs.cs and SupplyJobs.cs, especially the pickup and delivery hooks.
+The mod keeps the original Farmer (27431) and Hauler (27432) job numbers and Supplier (27433). It uses Meitou’s job API and shared Harmony instance. When updating Meitou, check the internal method signatures used in DynamicTasksMod.cs, HaulingJobs.cs and SupplyJobs.cs, especially the pickup and delivery hooks.

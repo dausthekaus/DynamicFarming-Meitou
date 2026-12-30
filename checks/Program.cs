@@ -56,7 +56,7 @@ var manual = Record("manual", FcsRecordType.Building);
 manual.Ints["max operators"] = 1;
 manual.References["functionality"] = [new("pump", 0, 0, 0)];
 Record("store", FcsRecordType.BuildingFunctionality).Ints["function"] = MachineData.ResourceStorageFunction;
-foreach (var (id, limit) in new[] { ("tank", "water"), ("silo", "grain"), ("bin", "ore") })
+foreach (var (id, limit) in new[] { ("tank", "water"), ("silo", "grain"), ("bin", "ore"), ("flour-bin", "flour") })
 {
     var box = Record(id, FcsRecordType.Building);
     box.References["functionality"] = [new("store", 0, 0, 0)];
@@ -79,10 +79,19 @@ foreach (var name in new[] { "automatic", "bench", "mixed" })
     function.Ints["max operators"] = name == "automatic" ? 0 : 1;
     function.Floats["production mult"] = 0.00001f;
     function.References["consumes"] = [new("ore", 5, 100, 0)];
-    if (name == "mixed") function.References["consumes"].Add(new("water", 5, 100, 0));
+    if (name == "mixed") function.References["consumes"].Add(new("water", 10, 100, 0));
     function.References["produces"] = [new("metal", 10, 0, 0)];
     Record(name, FcsRecordType.Building).References["functionality"] = [new(name + "-fn", 0, 0, 0)];
 }
+Record("flour", FcsRecordType.Item);
+Record("bread", FcsRecordType.Item);
+var ovenFn = Record("oven-fn", FcsRecordType.BuildingFunctionality);
+ovenFn.Ints["function"] = MachineData.RefineryFunction;
+ovenFn.Ints["max operators"] = 0;
+ovenFn.Floats["production mult"] = 0.00001f;
+ovenFn.References["consumes"] = [new("flour", 5, 100, 0), new("water", 5, 25, 0)];
+ovenFn.References["produces"] = [new("bread", 10, 0, 0)];
+Record("oven", FcsRecordType.Building).References["functionality"] = [new("oven-fn", 0, 0, 0)];
 var db = new GameDatabase();
 db.Apply(data, "test.mod");
 var ground = new OpenGroundWalkability((x,z) => 300);
@@ -98,7 +107,7 @@ extensions.JobOffers.Add(new(DynamicTasksMod.Farmer, ["field"], "Assign farmer",
 extensions.JobTypes.Add(DynamicTasksMod.Hauler, "Hauler");
 extensions.JobOffers.Add(new(DynamicTasksMod.Hauler, ["well", "tank"], "Assign hauler", ModJobTakers.People));
 extensions.JobTypes.Add(DynamicTasksMod.Supplier, "Supplier");
-extensions.JobOffers.Add(new(DynamicTasksMod.Supplier, ["automatic", "bench"], "Assign supplier", ModJobTakers.People));
+extensions.JobOffers.Add(new(DynamicTasksMod.Supplier, ["automatic", "bench", "mixed", "oven"], "Assign supplier", ModJobTakers.People));
 using var world = new World(new WorldSettings { Seed = 17, Threads = 1, PublishSnapshots = false }, ground,
     [new PlayerSystem { Extensions = extensions }, new MovementSystem(new PathService(ground, true)), construction, production, jobs]);
 world.Player.Faction = 2;
@@ -278,8 +287,7 @@ Check(silo.Storage.All().Sum(i => i.Quantity) + rebuilt.Output.Count == 15 && re
 var supplier = new SupplyJobs(production);
 var refinery = Place("automatic", 30);
 var bench = Place("bench", 80);
-var mixed = Place("mixed", 50);
-Check(!SupplyJobs.Station(mixed.Data) && !SupplyJobs.Station(rebuilt.Data), "exclude mixed inputs and farms");
+Check(!SupplyJobs.Station(rebuilt.Data), "exclude farms from supplier jobs");
 var fourth = Hire();
 world.RunTick();
 world.Commands.Enqueue(new AddJob([squad.Members[3]], DynamicTasksMod.Supplier, refinery.Site) { Tick = world.Tick });
@@ -298,7 +306,7 @@ Stock(bin, 10);
 Check(supplier.Pick(world, 3, 0)?.Source == bin.Site, "find compatible local raw materials");
 world.RunTicks(1500);
 Check(refinery.Inputs[0].Count > 0 && bench.Inputs[0].Count > 0, "supply both automatic and manual stations");
-Check(bench.Output.Count == 0 && mixed.Inputs[0].Count == 0, "leave manual production and multi-input machines alone");
+Check(bench.Output.Count == 0, "leave manual production to the operator");
 Check(supplier.Pick(world, 3, 0) == null, "yield when no supply is available");
 Check(RoundTrip(fourth).Jobs[0].Type == DynamicTasksMod.Supplier, "persist supplier through save and load");
 var fifth = Hire();
@@ -317,3 +325,57 @@ Check(bench.Inputs[0].Count == 5 && refinery.Inputs[0].Count >= 4 && drill.Outpu
     "take only needed materials from a producer");
 Dismantle(refinery.Site);
 Check(fourth.Jobs[0].Site == bench.Site, "reassign supplier after dismantling");
+
+// Keep one existing Supplier assignment active and add a new two-input oven.
+world.Commands.Enqueue(new RemoveJob(squad.Members[4], 0) { Tick = world.Tick });
+world.RunTicks(10);
+var oven = Place("oven", 230);
+var flour = oven.Inputs.Single(i => i.Item == "flour");
+var water = oven.Inputs.Single(i => i.Item == "water");
+Check(SupplyJobs.Station(oven.Data) && oven.Data.IsAutomatic, "offer Supplier on an automatic bread oven");
+Check(supplier.Pick(world, 3, 0)?.Item == "water", "fetch available water even without flour");
+world.RunTicks(750);
+Check(water.Count + water.Level > 0 && flour.Count == 0, "supply second slot first");
+Check(supplier.Pick(world, 3, 0) == null, "yield when only missing ingredient is unavailable");
+var flourBox = Place("flour-bin", 370);
+for (int i = 0; i < 10; i++)
+    if (!flourBox.Storage.Add(items.Create("flour", 1)!)) throw new Exception("Cannot stock flour");
+Check(supplier.Pick(world, 3, 0)?.Item == "flour", "resume when flour appears");
+world.RunTicks(700);
+Check(flour.Count + flour.Level > 0 && water.Count + water.Level > 0, "supply both ingredients");
+
+// Stock both sources at once. Every return must drop off the previous
+// ingredient before the next pickup, even if both are available.
+flour.Count = water.Count = 0;
+flour.Level = water.Level = 0;
+var fetched = new HashSet<string>();
+bool combined = false;
+for (int tick = 0; tick < 1500; tick++)
+{
+    world.RunTick();
+    var cargo = fourth.Inventory.All().Where(i => i.Record is "water" or "flour").Select(i => i.Record).Distinct().ToArray();
+    combined |= cargo.Length > 1;
+    fetched.UnionWith(cargo);
+    if (flour.Count > 0 && water.Count > 0) break;
+}
+Check(!combined && fetched.SetEquals(["water", "flour"]) && flour.Count > 0 && water.Count > 0,
+    "two separate trips for an empty oven");
+world.RunTicks(60);
+Dismantle(oven.Site);
+foreach (var stack in fourth.Inventory.All().ToArray()) fourth.Inventory.Remove(stack);
+world.RunTicks(30);
+var mixed = Place("mixed", 50);
+Check(SupplyJobs.Station(mixed.Data) && !mixed.Data.IsAutomatic, "support manual multi-input stations");
+mixed.Inputs.Single(i => i.Item == "ore").Count = 2;
+mixed.Inputs.Single(i => i.Item == "water").Count = 3;
+Check(supplier.Pick(world, 3, 0) is { Item: "water", Source: not null }, "prefer 3/10 over 2/5");
+mixed.Inputs.Single(i => i.Item == "water").Idle = true;
+Check(supplier.Pick(world, 3, 0)?.Item == "ore", "skip inactive recipe slots");
+mixed.Inputs.Single(i => i.Item == "water").Idle = false;
+mixed.Inputs.Single(i => i.Item == "ore").Count = 0;
+Check(supplier.Pick(world, 3, 0)?.Item == "ore", "prioritize empty over partially filled inputs");
+drill.Output.Count = 0;
+Check(supplier.Pick(world, 3, 0)?.Item == "water", "skip unavailable first ingredient");
+world.RunTicks(900);
+Check(mixed.Inputs.Single(i => i.Item == "water").Count == 10 && mixed.Output.Count == 0,
+    "top up a manual station without operating it");
