@@ -17,12 +17,17 @@ namespace DynamicTasks;
 
 public sealed class DynamicTasksMod : IMod
 {
+    internal const TaskType Supplier = (TaskType)27433;
     internal const TaskType Hauler = (TaskType)27432;
     internal const TaskType Farmer = (TaskType)27431;
 
-    internal static void Install(Harmony harmony) =>
+    internal static void Install(Harmony harmony)
+    {
+        SupplyJobs.Install(harmony);
         harmony.Patch(AccessTools.Method(typeof(ConstructionSystem), "Remove", [typeof(World), typeof(BuildSite)]),
             prefix: new HarmonyMethod(typeof(FarmingJobs), nameof(FarmingJobs.BeforeRemoval)));
+
+    }
 
     public void Initialize(ModContext context)
     {
@@ -32,8 +37,14 @@ public sealed class DynamicTasksMod : IMod
         var stations = context.Data.OfType(FcsRecordType.Building)
             .Where(b => MachineData.From(context.Data, b) is { } data && HaulingJobs.Station(data))
             .Select(b => b.StringId).ToArray();
+        var targets = context.Data.OfType(FcsRecordType.Building)
+            .Where(b => MachineData.From(context.Data, b) is { } data && SupplyJobs.Station(data))
+            .Select(b => b.StringId).ToArray();
         Install(context.Harmony);
-        context.AddJobType(Hauler, "Hauler", _ => "Automatic machines");
+        context.AddJobType(Supplier, "Supplier", _ => "Machine inputs");
+        if (targets.Length > 0)
+            context.AddJobOffer(new(Supplier, targets, "Assign supplier", ModJobTakers.People));
+        context.AddJobType(Hauler, "Hauler", _ => "Farms and automatic machines");
         if (stations.Length > 0)
             context.AddJobOffer(new(Hauler, stations, "Assign hauler", ModJobTakers.People));
         context.AddJobType(Farmer, "Farmer", _ => "Outpost farms");
@@ -41,7 +52,7 @@ public sealed class DynamicTasksMod : IMod
             context.AddJobOffer(new(Farmer, farms, "Assign farmer", ModJobTakers.People));
         context.AddSystem("farmer", ctx => new FarmingJobs(ctx.Find<ProductionSystem>()),
             SystemAnchor.AfterPart(StandardParts.Production));
-        context.Log($"Dynamic Tasks: {farms.Length} farm types, {stations.Length} hauling station types.");
+        context.Log($"Dynamic Tasks: {farms.Length} farm types, {stations.Length} hauling station types, {targets.Length} supply targets.");
     }
 }
 
@@ -50,6 +61,7 @@ internal sealed class FarmingJobs(ProductionSystem? production) : ITickSystem, I
     public void Register(ChooserRegistry chooser)
     {
         chooser.Jobs(DynamicTasksMod.Farmer, this);
+        chooser.Jobs(DynamicTasksMod.Supplier, new SupplyJobs(production));
         chooser.Jobs(DynamicTasksMod.Hauler, new HaulingJobs(production));
     }
 
@@ -57,7 +69,7 @@ internal sealed class FarmingJobs(ProductionSystem? production) : ITickSystem, I
     // Resolve membership while the original site and town are still registered.
     internal static void BeforeRemoval(World world, BuildSite site)
     {
-        string? farm = null, haul = null;
+        string? farm = null, haul = null, supply = null;
         var characters = world.Characters;
         for (int slot = 0; slot < characters.HighWater; slot++)
         {
@@ -68,8 +80,9 @@ internal sealed class FarmingJobs(ProductionSystem? production) : ITickSystem, I
                 if (job.Site != site.Id) continue;
                 var replacement = job.Type switch
                 {
-                    DynamicTasksMod.Farmer => farm ??= Replacement(world, site, false),
-                    DynamicTasksMod.Hauler => haul ??= Replacement(world, site, true),
+                    DynamicTasksMod.Farmer => farm ??= Replacement(world, site, job.Type),
+                    DynamicTasksMod.Hauler => haul ??= Replacement(world, site, job.Type),
+                    DynamicTasksMod.Supplier => supply ??= Replacement(world, site, job.Type),
                     _ => null
                 };
                 if (replacement == null) continue;
@@ -79,7 +92,7 @@ internal sealed class FarmingJobs(ProductionSystem? production) : ITickSystem, I
         }
     }
 
-    static string? Replacement(World world, BuildSite old, bool hauling)
+    static string? Replacement(World world, BuildSite old, TaskType type)
     {
         var town = TownLookup.KeyOf(world, old);
         string? best = null;
@@ -93,7 +106,12 @@ internal sealed class FarmingJobs(ProductionSystem? production) : ITickSystem, I
             float distance = Vector3.DistanceSquared(old.Position, candidate.Position);
             if (distance >= ProductionSystem.JobRangeSq) continue;
             var machine = world.Machines.Find(candidate.Id);
-            bool relevant = hauling ? machine != null && HaulingJobs.Station(machine.Data) : machine?.Farm != null;
+            bool relevant = machine != null && (type switch
+            {
+                DynamicTasksMod.Supplier => SupplyJobs.Station(machine.Data),
+                DynamicTasksMod.Hauler => HaulingJobs.Station(machine.Data),
+                _ => machine.Farm != null
+            });
             var score = (candidate.Complete ? relevant ? 0 : 1 : 2, distance);
             if (score.CompareTo(rank) < 0) (rank, best) = (score, candidate.Id);
         }

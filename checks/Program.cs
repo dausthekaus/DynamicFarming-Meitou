@@ -56,7 +56,7 @@ var manual = Record("manual", FcsRecordType.Building);
 manual.Ints["max operators"] = 1;
 manual.References["functionality"] = [new("pump", 0, 0, 0)];
 Record("store", FcsRecordType.BuildingFunctionality).Ints["function"] = MachineData.ResourceStorageFunction;
-foreach (var (id, limit) in new[] { ("tank", "water"), ("silo", "grain") })
+foreach (var (id, limit) in new[] { ("tank", "water"), ("silo", "grain"), ("bin", "ore") })
 {
     var box = Record(id, FcsRecordType.Building);
     box.References["functionality"] = [new("store", 0, 0, 0)];
@@ -64,6 +64,24 @@ foreach (var (id, limit) in new[] { ("tank", "water"), ("silo", "grain") })
     box.Ints["storage size width"] = box.Ints["storage size height"] = 4;
     box.Floats["stackable bonus mult"] = 10;
     box.References["limit inventory"] = [new(limit, 0, 0, 0)];
+}
+Record("ore", FcsRecordType.Item);
+Record("metal", FcsRecordType.Item);
+var mine = Record("mine-fn", FcsRecordType.BuildingFunctionality);
+mine.Ints["function"] = MachineData.MineFunction;
+mine.Ints["max operators"] = 1;
+mine.References["produces"] = [new("ore", 20, 0, 0)];
+Record("mine", FcsRecordType.Building).References["functionality"] = [new("mine-fn", 0, 0, 0)];
+foreach (var name in new[] { "automatic", "bench", "mixed" })
+{
+    var function = Record(name + "-fn", FcsRecordType.BuildingFunctionality);
+    function.Ints["function"] = MachineData.RefineryFunction;
+    function.Ints["max operators"] = name == "automatic" ? 0 : 1;
+    function.Floats["production mult"] = 0.00001f;
+    function.References["consumes"] = [new("ore", 5, 100, 0)];
+    if (name == "mixed") function.References["consumes"].Add(new("water", 5, 100, 0));
+    function.References["produces"] = [new("metal", 10, 0, 0)];
+    Record(name, FcsRecordType.Building).References["functionality"] = [new(name + "-fn", 0, 0, 0)];
 }
 var db = new GameDatabase();
 db.Apply(data, "test.mod");
@@ -79,6 +97,8 @@ extensions.JobTypes.Add(DynamicTasksMod.Farmer, "test");
 extensions.JobOffers.Add(new(DynamicTasksMod.Farmer, ["field"], "Assign farmer", ModJobTakers.People));
 extensions.JobTypes.Add(DynamicTasksMod.Hauler, "Hauler");
 extensions.JobOffers.Add(new(DynamicTasksMod.Hauler, ["well", "tank"], "Assign hauler", ModJobTakers.People));
+extensions.JobTypes.Add(DynamicTasksMod.Supplier, "Supplier");
+extensions.JobOffers.Add(new(DynamicTasksMod.Supplier, ["automatic", "bench"], "Assign supplier", ModJobTakers.People));
 using var world = new World(new WorldSettings { Seed = 17, Threads = 1, PublishSnapshots = false }, ground,
     [new PlayerSystem { Extensions = extensions }, new MovementSystem(new PathService(ground, true)), construction, production, jobs]);
 world.Player.Faction = 2;
@@ -150,16 +170,16 @@ Check(jobs.Pick(world, 0, 0) == null, "yield when done");
 world.Commands.Enqueue(new AddJob([squad.Leader], Meitou.Data.Gameplay.Ai.TaskType.OperateMachinery, "remote") { Tick = world.Tick });
 world.RunTicks(45);
 Check(farmer.OperateSite == "remote", "fall through to a lower-priority manual job");
-CharacterCold RoundTrip()
+CharacterCold RoundTrip(CharacterCold worker)
 {
     var ai = new FcsRecord();
-    PermaJobSave.Write(ai, farmer, world.Buildings, new Dictionary<string, FcsRecord>(), modJobs: extensions.JobTypes);
+    PermaJobSave.Write(ai, worker, world.Buildings, new Dictionary<string, FcsRecord>(), modJobs: extensions.JobTypes);
     var loaded = new CharacterCold();
     PermaJobSave.Read(ai, null, loaded, world.Buildings, new SaveGame(new SaveFile { Records = { new FcsRecord { RecordType = FcsRecordType.Camera } } }).BuildHandles(),
         new Dictionary<FcsRecord, string>(), new HashSet<string>(), extensions.JobTypes);
     return loaded;
 }
-var loaded = RoundTrip();
+var loaded = RoundTrip(farmer);
 Check(loaded.Jobs.Count == 2 && loaded.Jobs[0].Type == DynamicTasksMod.Farmer && loaded.Jobs[0].Site == first.Site
     && loaded.Jobs[1].Site == "remote", "save and reload the job, anchor and queue order");
 
@@ -185,7 +205,7 @@ Check(farmer.Jobs[0].Site == next.Site, "prefer another farm over a closer shed"
 Dismantle(next.Site);
 Dismantle(right.Site);
 Check(farmer.Jobs[0].Site == "shed" && jobs.Pick(world, 0, 0) == null, "wait in the original base with no farms");
-var waiting = RoundTrip();
+var waiting = RoundTrip(farmer);
 Check(waiting.Jobs[0].Site == "shed" && waiting.Jobs[1].Site == "remote", "persist the outpost while farms are absent");
 var rebuilt = Plant("rebuilt", 30);
 rebuilt.Farm.Growth = 1;
@@ -247,3 +267,53 @@ world.RunTicks(30);
 Check(new[]{second, third}.Count(c => c.HaulSite == fresh.Site) == 1, "only one hauler claims a full output");
 world.RunTicks(850);
 Check(Water(lastTank) == 5 && fresh.Output.Count == 0, "collect from new machine after dismantling");
+
+rebuilt.Output.Count = 14;
+Check(hauler.Pick(world, 1, 0) == null, "skip farm below 75 percent");
+rebuilt.Output.Count = 15;
+Check(hauler.Pick(world, 1, 0)?.Source == rebuilt.Site, "collect at exactly 75 percent");
+world.RunTicks(950);
+Check(silo.Storage.All().Sum(i => i.Quantity) + rebuilt.Output.Count == 15 && rebuilt.Output.Count < 15,
+    "deliver crops to the silo without duplication");
+var supplier = new SupplyJobs(production);
+var refinery = Place("automatic", 30);
+var bench = Place("bench", 80);
+var mixed = Place("mixed", 50);
+Check(!SupplyJobs.Station(mixed.Data) && !SupplyJobs.Station(rebuilt.Data), "exclude mixed inputs and farms");
+var fourth = Hire();
+world.RunTick();
+world.Commands.Enqueue(new AddJob([squad.Members[3]], DynamicTasksMod.Supplier, refinery.Site) { Tick = world.Tick });
+world.RunTick();
+Check(fourth.Jobs.Count == 1 && fourth.Jobs[0].Type == DynamicTasksMod.Supplier, "assign supplier");
+void Stock(Machine m, int count)
+{
+    for (int i = 0; i < count; i++) CheckAdd(m.Storage.Add(items.Create("ore", 1)!));
+    static void CheckAdd(bool ok) { if (!ok) throw new Exception("Failed to stock bin"); }
+}
+Stock(Place("bin", 10, 3), 2);
+Stock(Place("bin", 15, 2, other.Number), 2);
+Check(supplier.Pick(world, 3, 0) == null, "reject foreign and remote supply sources");
+var bin = Place("bin", 200);
+Stock(bin, 10);
+Check(supplier.Pick(world, 3, 0)?.Source == bin.Site, "find compatible local raw materials");
+world.RunTicks(1500);
+Check(refinery.Inputs[0].Count > 0 && bench.Inputs[0].Count > 0, "supply both automatic and manual stations");
+Check(bench.Output.Count == 0 && mixed.Inputs[0].Count == 0, "leave manual production and multi-input machines alone");
+Check(supplier.Pick(world, 3, 0) == null, "yield when no supply is available");
+Check(RoundTrip(fourth).Jobs[0].Type == DynamicTasksMod.Supplier, "persist supplier through save and load");
+var fifth = Hire();
+world.RunTick();
+world.Commands.Enqueue(new AddJob([squad.Members[4]], DynamicTasksMod.Supplier, bench.Site) { Tick = world.Tick });
+refinery.Inputs[0].Count = 0;
+refinery.Inputs[0].Level = 0;
+bench.Inputs[0].Count = 0;
+var drill = Place("mine", 520);
+drill.Output.Count = 12;
+world.RunTicks(45);
+Check(new HashSet<string>{fourth.OperateSite, fifth.OperateSite}.SetEquals([bench.Site, refinery.Site]),
+    "two suppliers claim separate stations");
+world.RunTicks(1400);
+Check(bench.Inputs[0].Count == 5 && refinery.Inputs[0].Count >= 4 && drill.Output.Count >= 1,
+    "take only needed materials from a producer");
+Dismantle(refinery.Site);
+Check(fourth.Jobs[0].Site == bench.Site, "reassign supplier after dismantling");

@@ -14,7 +14,10 @@ namespace DynamicTasks;
 
 internal sealed class HaulingJobs(ProductionSystem? production) : IJobSource
 {
-    internal static bool Station(MachineData data) => Automatic(data) || Dedicated(data);
+    internal static bool Station(MachineData data) => data.Farm != null || Automatic(data) || Dedicated(data);
+    static bool Ready(Machine m) => m.Output is { Count: > 0 } output && (m.Farm != null
+        ? output.Recipe.Capacity > 0 && 4L * output.Count >= 3L * output.Recipe.Capacity
+        : Automatic(m.Data) && output.Full);
     static bool Automatic(MachineData data) => data.IsAutomatic && data.IsProducer && data.Output != null;
     static bool Dedicated(MachineData data) => data.IsStorageBuilding && data.StorageLimit.Count > 0;
 
@@ -35,7 +38,7 @@ internal sealed class HaulingJobs(ProductionSystem? production) : IJobSource
         if (Working(worker, k) && worker.HaulSite == worker.HaulTo
             && world.Buildings.Find(worker.HaulTo!) is { Complete: true } store && store.Owner == worker.Faction)
             return DecisionCheck.Runs;
-        if (Pick(world, slot, k) is not { } trip) return DecisionCheck.No("No full machine with available storage");
+        if (Pick(world, slot, k) is not { } trip) return DecisionCheck.No("No output ready for storage");
         return Working(worker, k) && worker.HaulTo == trip.Destination && worker.HaulSite == trip.Source
             ? DecisionCheck.Runs : DecisionCheck.Run;
     }
@@ -86,7 +89,7 @@ internal sealed class HaulingJobs(ProductionSystem? production) : IJobSource
             && Vector3.DistanceSquared(site.Position, anchor.Position) < ProductionSystem.JobRangeSq
             && Vector3.DistanceSquared(site.Position, at) < ProductionSystem.JobRangeSq;
 
-        // Gather local storage and reservations once, only if there is a full output.
+        // Gather local storage and reservations once, only if there is a qualifying output.
         List<(Machine Machine, BuildSite Site)> Stores()
         {
             List<(Machine, BuildSite)> result = [];
@@ -103,7 +106,7 @@ internal sealed class HaulingJobs(ProductionSystem? production) : IJobSource
         float shortest = float.MaxValue;
         foreach (var source in world.Machines.All)
         {
-            if (source.Output is not { Full: true, Count: > 0 } output || !Automatic(source.Data)
+            if (source.Output is not { } output || !Ready(source)
                 || world.Buildings.Find(source.Site) is not { } from || !Local(from)) continue;
             float walk = Vector3.Distance(at, from.Position);
             bool current = running && worker.HaulSite == from.Id;
