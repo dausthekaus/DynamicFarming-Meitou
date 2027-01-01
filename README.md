@@ -1,10 +1,12 @@
 # Dynamic Tasks for Meitou
 
-Assign **Farmer**, **Hauler** and **Supplier** individually or combine them on one character. Each job covers an outpost and follows the character’s job priority list. Tested on MeitouClient 0.59.2.
+Assign **Farmer**, **Hauler** and **Supplier** individually or combine them on one character. Each job covers an outpost and follows the character’s job priority list. Tested on MeitouClient 0.59.2, 0.61.0 and 0.62.0.
 
 ## Installation
 
 Extract the DynamicTasks-Meitou folder into Kenshi’s mods directory and enable it in Meitou. When upgrading from Dynamic Farming, disable the old version first. The internal mod ID and Farmer job number are unchanged so existing assignments carry over. The deployment script migrates an existing installation automatically.
+
+Version 0.5.1 fixes the Supplier crash during pickup and restores Hauler on Meitou 0.61.0 and 0.62.0. Replace the mod folder and restart Meitou. Existing job assignments carry over.
 
 ## Hauler
 
@@ -41,6 +43,8 @@ Farmers finish their current trip before switching. They prioritize ripe crops a
 
 Use Bash, Python 3 and the .NET 11 SDK. Run `./build.sh` with the official Meitou 0.59.2 assemblies in `~/.local/share/Meitou/versions/0.59.2`, or export `MeitouDirectory` pointing to an extracted client. The checks simulate two outposts, harvesting, watering, crop collection thresholds, single- and multi-input supply, multiple workers, queue priorities, save data, dismantling and rebuilding.
 
+To check the same DLL against additional clients before packaging, pass their directories to the build script. For example, run `./build.sh ~/.local/share/Meitou/versions/{0.61.0,0.62.0}` in Bash.
+
 The distributable is `artifacts/DynamicTasks-Meitou.zip`. Run `./deploy.sh` to install the verified files in the Steam Kenshi mods folder. Pass a different mods directory as the first argument if needed. Deployment preserves the active mod list.
 
-The mod keeps the original Farmer (27431) and Hauler (27432) job numbers and Supplier (27433). It uses Meitou’s job API and shared Harmony instance. When updating Meitou, check the internal method signatures used in DynamicTasksMod.cs, HaulingJobs.cs and SupplyJobs.cs, especially the pickup and delivery hooks.
+The mod keeps the original Farmer (27431) and Hauler (27432) job numbers and Supplier (27433). It uses Meitou’s job API and shared Harmony instance. When updating Meitou, check the internal method signatures used in DynamicTasksMod.cs, ProductionCalls.cs and SupplyJobs.cs, especially the pickup and delivery hooks.

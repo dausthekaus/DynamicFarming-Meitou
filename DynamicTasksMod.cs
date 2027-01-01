@@ -23,6 +23,7 @@ public sealed class DynamicTasksMod : IMod
 
     internal static void Install(Harmony harmony)
     {
+        ProductionCalls.Bind();
         SupplyJobs.Install(harmony);
         harmony.Patch(AccessTools.Method(typeof(ConstructionSystem), "Remove", [typeof(World), typeof(BuildSite)]),
             prefix: new HarmonyMethod(typeof(FarmingJobs), nameof(FarmingJobs.BeforeRemoval)));

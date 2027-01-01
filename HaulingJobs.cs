@@ -1,12 +1,10 @@
 using System.Numerics;
-using System.Runtime.CompilerServices;
 using Meitou.Data.Gameplay.Ai;
 using Meitou.Data.Gameplay.Construction;
 using Meitou.Simulation;
 using Meitou.Simulation.Ai;
 using Meitou.Simulation.Bodies;
 using Meitou.Simulation.Construction;
-using Meitou.Simulation.Items;
 using Meitou.Simulation.Movement;
 using Meitou.Simulation.Production;
 
@@ -20,10 +18,6 @@ internal sealed class HaulingJobs(ProductionSystem? production) : IJobSource
         : Automatic(m.Data) && output.Full);
     static bool Automatic(MachineData data) => data.IsAutomatic && data.IsProducer && data.Output != null;
     static bool Dedicated(MachineData data) => data.IsStorageBuilding && data.StorageLimit.Count > 0;
-
-    // Native check for the item filter, available grid space and backpack capacity.
-    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "Offers")]
-    static extern bool Offers(ProductionSystem system, Machine source, Machine store, Inventory inventory);
 
     internal readonly record struct Trip(string Source, string Destination);
 
@@ -117,7 +111,7 @@ internal sealed class HaulingJobs(ProductionSystem? production) : IJobSource
                 float leg = Vector3.Distance(from.Position, to.Position);
                 bool keep = current && worker.HaulTo == to.Id;
                 if (leg * leg >= ConstructionSystem.SourceRangeSquared || (!keep && walk + leg >= shortest)
-                    || !Offers(production, source, store, bag)) continue;
+                    || !ProductionCalls.Offers(production, world, source, store, worker, bag)) continue;
                 if (keep) return new Trip(from.Id, to.Id);
                 best = new Trip(from.Id, to.Id);
                 shortest = walk + leg;

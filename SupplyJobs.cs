@@ -34,9 +34,6 @@ internal sealed class SupplyJobs(ProductionSystem? production) : IJobSource
             prefix: new HarmonyMethod(typeof(SupplyJobs), nameof(Deliver)));
     }
 
-    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "FetchAt")]
-    static extern void Fetch(ProductionSystem system, World world, Machine machine, Machine store, string want, Inventory inv);
-
     [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "Carried")]
     static extern IEnumerable<ItemInstance> Carried(ProductionSystem? _, Inventory inv, string record);
 
@@ -61,7 +58,7 @@ internal sealed class SupplyJobs(ProductionSystem? production) : IJobSource
             world.Buildings.Find(store.Site) is { Complete: true, Dismantling: false } source &&
             source.Owner == cold.Faction && world.Buildings.Find(machine.Site) is { Complete: true, Dismantling: false } target &&
             target.Owner == cold.Faction && TownLookup.KeyOf(world, source) == TownLookup.KeyOf(world, target))
-            Fetch(__instance, world, machine, store, want, inv);
+            ProductionCalls.FetchAt(__instance, world, cold, machine, store, want, inv);
         return false;
     }
 
